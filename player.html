@@ -1040,7 +1040,10 @@
     <label for="sc-email" style="font-size:12px;font-weight:600;color:#64748B">メールアドレス</label>
     <input id="sc-email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" style="width:100%;box-sizing:border-box;margin:6px 0 14px;padding:12px;border:1.5px solid #CBD5E1;border-radius:10px;font-size:16px;background:#fff;color:#1E293B">
     <label for="sc-pass" style="font-size:12px;font-weight:600;color:#64748B">パスワード</label>
-    <input id="sc-pass" type="password" autocomplete="current-password" style="width:100%;box-sizing:border-box;margin:6px 0 14px;padding:12px;border:1.5px solid #CBD5E1;border-radius:10px;font-size:16px;background:#fff;color:#1E293B">
+    <div style="position:relative;margin:6px 0 14px">
+      <input id="sc-pass" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" style="width:100%;box-sizing:border-box;margin:0;padding:12px 68px 12px 12px;border:1.5px solid #CBD5E1;border-radius:10px;font-size:16px;background:#fff;color:#1E293B">
+      <button id="sc-eye" type="button" aria-label="パスワードを表示する" aria-pressed="false" style="position:absolute;right:4px;top:4px;bottom:4px;width:60px;border:none;border-radius:8px;background:transparent;color:#0E7490;font-size:13px;font-weight:700;cursor:pointer">表示</button>
+    </div>
     <div id="sc-err" role="alert" style="display:none;background:#FEE2E2;color:#991B1B;font-size:12.5px;line-height:1.6;border-radius:10px;padding:10px 12px;margin-bottom:12px"></div>
     <button id="sc-btn" type="submit" style="width:100%;padding:14px;border:none;border-radius:12px;background:#0E7490;color:#fff;font-size:15px;font-weight:700;cursor:pointer">ログイン</button>
     <button id="sc-reset" type="button" style="width:100%;margin-top:14px;padding:10px;border:none;background:transparent;color:#0E7490;font-size:13px;font-weight:600;text-decoration:underline;cursor:pointer">パスワードを忘れた・変更したい</button>
@@ -1141,9 +1144,21 @@ const SC_AUTH = (function () {
     const email = document.getElementById('sc-email').value.trim();
     const pass = document.getElementById('sc-pass').value;
     if (!email || !pass) { showGate('メールアドレスとパスワードを入力してください。'); return; }
+    setPassVisible(false);
     btn.disabled = true; btn.textContent = 'ログイン中…';
     try { await login(email, pass); location.reload(); }
     catch (e) { showGate(e.message); btn.disabled = false; btn.textContent = 'ログイン'; }
+  });
+  // パスワードの「表示／隠す」。送信するときは必ず隠した状態に戻す
+  function setPassVisible(on) {
+    const eye = document.getElementById('sc-eye');
+    document.getElementById('sc-pass').type = on ? 'text' : 'password';
+    eye.textContent = on ? '隠す' : '表示';
+    eye.setAttribute('aria-pressed', on ? 'true' : 'false');
+    eye.setAttribute('aria-label', on ? 'パスワードを隠す' : 'パスワードを表示する');
+  }
+  document.getElementById('sc-eye').addEventListener('click', function () {
+    setPassVisible(document.getElementById('sc-pass').type === 'password');
   });
   document.getElementById('sc-reset').addEventListener('click', async function () {
     const btn = document.getElementById('sc-reset');
