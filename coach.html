@@ -175,6 +175,7 @@
   const SESS_LABELS = { AM:'午前練習', PM:'午後練習', JISHU:'自主練習', LAND:'陸上トレーニング' };
 
   let idToken = sessionStorage.getItem('coach_idToken') || null;
+  let refreshToken = sessionStorage.getItem('coach_refreshToken') || null;
   let userEmail = sessionStorage.getItem('coach_email') || '';
   let allData = {}; // { playerId: { entryId: entry, ... }, ... }
 
@@ -205,6 +206,8 @@
           : data.error.message);
       }
       idToken = data.idToken;
+      refreshToken = data.refreshToken;
+      sessionStorage.setItem('coach_refreshToken', refreshToken);
       userEmail = data.email;
       sessionStorage.setItem('coach_idToken', idToken);
       sessionStorage.setItem('coach_email', userEmail);
@@ -219,7 +222,8 @@
   }
 
   function doLogout() {
-    idToken = null;
+    idToken = null; refreshToken = null; allData = {}; customExercisesData = {};
+    sessionStorage.removeItem('coach_refreshToken');
     sessionStorage.removeItem('coach_idToken');
     sessionStorage.removeItem('coach_email');
     document.getElementById('dash-screen').style.display = 'none';
@@ -233,10 +237,30 @@
     });
   });
 
+  // 期限切れ（約1時間）のときは自動で更新する
+  async function renewToken() {
+    if (!refreshToken) return false;
+    const res = await fetch('https://securetoken.googleapis.com/v1/token?key=' + firebaseConfig.apiKey, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(refreshToken)
+    });
+    if (!res.ok) return false;
+    const d = await res.json();
+    idToken = d.id_token; refreshToken = d.refresh_token;
+    sessionStorage.setItem('coach_idToken', idToken);
+    sessionStorage.setItem('coach_refreshToken', refreshToken);
+    return true;
+  }
+
   async function fetchAllConditions() {
-    const res = await fetch(DB_BASE + '/conditions.json?auth=' + idToken);
+    let res = await fetch(DB_BASE + '/conditions.json?auth=' + idToken);
     if (res.status === 401 || res.status === 403) {
-      throw new Error('AUTH_EXPIRED');
+      const body = await res.text();
+      // ルールで断られた場合と、期限切れの場合を区別する
+      if (/permission denied/i.test(body)) throw new Error('アクセスが許可されていません。Firebaseのルールと、コーチの登録を確認してください。');
+      if (!(await renewToken())) throw new Error('AUTH_EXPIRED');
+      res = await fetch(DB_BASE + '/conditions.json?auth=' + idToken);
     }
     if (!res.ok) throw new Error('読み込みエラー (HTTP ' + res.status + ')');
     const data = await res.json();
@@ -269,7 +293,8 @@
 
   async function loadAll() {
     try {
-      [allData, customExercisesData] = await Promise.all([fetchAllConditions(), fetchCustomExercises()]);
+      allData = await fetchAllConditions();
+      customExercisesData = await fetchCustomExercises();
       renderToday();
       renderTeam();
       renderPlayerSelect();
@@ -278,7 +303,9 @@
         alert('セッションの有効期限が切れました。もう一度サインインしてください。');
         doLogout();
       } else {
-        document.getElementById('today-table-wrap').innerHTML = '<div class="empty-msg">' + e.message + '</div>';
+        ['today-table-wrap', 'team-table-wrap', 'player-detail-wrap'].forEach(id => {
+          document.getElementById(id).innerHTML = '<div class="empty-msg">' + escapeHtml(e.message) + '</div>';
+        });
       }
     }
   }
@@ -438,8 +465,8 @@
       html += '<tr class="clickable" onclick="goToPlayer(\'' + p.playerId.replace(/'/g, "\\'") + '\')">' +
         '<td>' + escapeHtml(p.name) + '</td>' +
         '<td>' + d + '</td>' +
-        '<td>' + (latest && latest.rpe != null ? latest.rpe : '—') + '</td>' +
-        '<td>' + (latest && latest.fatigue != null ? latest.fatigue : '—') + '</td></tr>';
+        '<td>' + (latest && latest.rpe != null ? escapeHtml(latest.rpe) : '—') + '</td>' +
+        '<td>' + (latest && latest.fatigue != null ? escapeHtml(latest.fatigue) : '—') + '</td></tr>';
     });
     html += '</table>';
     document.getElementById('team-table-wrap').innerHTML = html;

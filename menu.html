@@ -194,84 +194,153 @@ body { background: var(--bg); font-family: -apple-system, 'Hiragino Sans', 'Yu G
 <!-- 設定ボタン -->
 <button class="settings-btn" onclick="openSettings()" title="設定"><i class="ti ti-settings"></i></button>
 
-<!-- 設定モーダル -->
-<div class="modal-overlay" id="settings-modal" onclick="e=>e.target===this&&closeSettings()">
+<!-- 選手の登録情報 -->
+<div class="modal-overlay" id="settings-modal" onclick="closeSettings()">
   <div class="modal-sheet" onclick="event.stopPropagation()">
-    <div class="modal-title">⚙️ Firebase 設定</div>
-    <p style="font-size:12px;color:var(--sub);margin-bottom:8px;line-height:1.7">コーチから教えてもらった接続情報を入力してください。入力は1回だけ必要です。</p>
-    <div class="modal-label">Database URL</div>
-    <input class="modal-input" id="cfg-db-url" placeholder="https://xxx.firebaseio.com" autocomplete="off" autocapitalize="none" spellcheck="false">
-    <div class="modal-label">選手ID（振り返り機能に必要）</div>
-    <input class="modal-input" id="cfg-player-id" placeholder="ath_xxxxxxxx（コーチから発行されたURL内のid=の値）" autocomplete="off" autocapitalize="none" spellcheck="false">
-    <div class="modal-label">自分のグループ（任意）</div>
-    <input class="modal-input" id="cfg-group" placeholder="例：A・中高・男子">
-    <div class="modal-label">自分の名前（任意）</div>
-    <input class="modal-input" id="cfg-name" placeholder="例：山田 太郎">
-    <div class="modal-error" id="cfg-error"></div>
-    <button class="modal-btn modal-btn-primary" onclick="saveSettings()">保存して読み込む</button>
-    <button class="modal-btn modal-btn-cancel"  onclick="closeSettings()">キャンセル</button>
+    <div class="modal-title">⚙️ 設定</div>
+    <p id="cfg-info" style="font-size:13px;color:var(--sub);line-height:1.8"></p>
+    <button class="modal-btn modal-btn-primary" onclick="SC_AUTH.logout()">ログアウト</button>
+    <button class="modal-btn modal-btn-cancel"  onclick="closeSettings()">閉じる</button>
   </div>
 </div>
 
+<!-- ════ 選手ログイン（player.html / menu.html 共通） ════ -->
+<div id="sc-gate" style="display:none;position:fixed;inset:0;z-index:99999;background:#F0FAFB;overflow:auto;padding:24px;font-family:-apple-system,'Hiragino Sans','Yu Gothic',sans-serif">
+  <form id="sc-gate-form" style="max-width:360px;margin:12vh auto 0;background:#fff;border:1px solid #E2E8F0;border-radius:18px;padding:28px 24px;color:#1E293B">
+    <div style="font-size:19px;font-weight:800;margin-bottom:6px">🏊 選手ログイン</div>
+    <div style="font-size:12.5px;color:#64748B;line-height:1.7;margin-bottom:18px">コーチから受け取ったメールアドレスとパスワードを入力してください。次回からは自動でログインします。</div>
+    <label for="sc-email" style="font-size:12px;font-weight:600;color:#64748B">メールアドレス</label>
+    <input id="sc-email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" style="width:100%;box-sizing:border-box;margin:6px 0 14px;padding:12px;border:1.5px solid #CBD5E1;border-radius:10px;font-size:16px;background:#fff;color:#1E293B">
+    <label for="sc-pass" style="font-size:12px;font-weight:600;color:#64748B">パスワード</label>
+    <input id="sc-pass" type="password" autocomplete="current-password" style="width:100%;box-sizing:border-box;margin:6px 0 14px;padding:12px;border:1.5px solid #CBD5E1;border-radius:10px;font-size:16px;background:#fff;color:#1E293B">
+    <div id="sc-err" role="alert" style="display:none;background:#FEE2E2;color:#991B1B;font-size:12.5px;line-height:1.6;border-radius:10px;padding:10px 12px;margin-bottom:12px"></div>
+    <button id="sc-btn" type="submit" style="width:100%;padding:14px;border:none;border-radius:12px;background:#0E7490;color:#fff;font-size:15px;font-weight:700;cursor:pointer">ログイン</button>
+  </form>
+</div>
 <script>
-// ── 設定管理 ──
-const LS_KEY = 'swimcoach_menu_cfg';
+// 選手ごとにログインし、自分の記録だけを読み書きするための共通処理
+const SC_AUTH = (function () {
+  const API_KEY = "AIzaSyCpZy9SpzQS3y6r2iZUVUttSAgslZ8R6JI";
+  const DB = "https://swimcondition-default-rtdb.asia-southeast1.firebasedatabase.app";
+  const KEY = 'swimcoach_player_session';
+  let session = null, idToken = null, idTokenUntil = 0, refreshing = null;
+  try { session = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+  if (!session || !session.refreshToken || !session.member || !session.member.id) session = null;
+
+  // 以前のURLに入っていた名前やIDを、アドレス欄から消す
+  if (location.search) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+
+  function save() { localStorage.setItem(KEY, JSON.stringify(session)); }
+  function clear() { session = null; idToken = null; idTokenUntil = 0; localStorage.removeItem(KEY); }
+  function showGate(msg) {
+    document.getElementById('sc-gate').style.display = 'block';
+    const e = document.getElementById('sc-err');
+    e.style.display = msg ? 'block' : 'none';
+    e.textContent = msg || '';
+  }
+  async function readMember(uid, token) {
+    const r = await fetch(DB + '/members/' + encodeURIComponent(uid) + '.json?auth=' + encodeURIComponent(token));
+    if (!r.ok) throw new Error('登録情報を確認できませんでした (HTTP ' + r.status + ')');
+    return r.json();
+  }
+  async function token() {
+    if (!session) { showGate(); throw new Error('ログインが必要です'); }
+    if (idToken && Date.now() < idTokenUntil) return idToken;
+    if (!refreshing) refreshing = (async function () {
+      const r = await fetch('https://securetoken.googleapis.com/v1/token?key=' + API_KEY, {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(session.refreshToken)
+      });
+      const d = await r.json();
+      if (!r.ok || !d.id_token) {
+        if (r.status === 400 || r.status === 403) { clear(); showGate('もう一度ログインしてください。'); }
+        throw new Error('ログイン状態を確認できませんでした');
+      }
+      idToken = d.id_token;
+      idTokenUntil = Date.now() + (parseInt(d.expires_in || '3600', 10) - 300) * 1000;
+      session.refreshToken = d.refresh_token; save();
+      return idToken;
+    })().finally(function () { refreshing = null; });
+    return refreshing;
+  }
+  // 認証つきでデータベースに接続する（接続先はこのファイル内で固定）
+  async function db(path, options) {
+    const t = await token();
+    return fetch(DB + '/' + path + '.json?auth=' + encodeURIComponent(t), options);
+  }
+  async function login(email, password) {
+    const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' + API_KEY, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: password, returnSecureToken: true })
+    });
+    const d = await r.json();
+    if (d.error) {
+      const m = String(d.error.message || '');
+      if (/INVALID|NOT_FOUND/.test(m)) throw new Error('メールアドレスまたはパスワードが正しくありません。');
+      if (/TOO_MANY/.test(m)) throw new Error('入力の失敗が続いたため、しばらく待ってからお試しください。');
+      if (/DISABLED/.test(m)) throw new Error('このアカウントは停止されています。コーチに確認してください。');
+      throw new Error('ログインできませんでした（' + m + '）');
+    }
+    const member = await readMember(d.localId, d.idToken);
+    if (!member || !member.id) throw new Error('選手の登録がまだ終わっていません。コーチに確認してください。');
+    session = { uid: d.localId, refreshToken: d.refreshToken, member: member };
+    save();
+  }
+  function logout() {
+    if (!confirm('ログアウトしますか？')) return;
+    clear(); location.reload();
+  }
+  document.getElementById('sc-gate-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const btn = document.getElementById('sc-btn');
+    const email = document.getElementById('sc-email').value.trim();
+    const pass = document.getElementById('sc-pass').value;
+    if (!email || !pass) { showGate('メールアドレスとパスワードを入力してください。'); return; }
+    btn.disabled = true; btn.textContent = 'ログイン中…';
+    try { await login(email, pass); location.reload(); }
+    catch (e) { showGate(e.message); btn.disabled = false; btn.textContent = 'ログイン'; }
+  });
+  if (!session) showGate();
+  else (async function () { // グループ変更や登録解除を反映する
+    try {
+      const m = await readMember(session.uid, await token());
+      if (!m || !m.id) { clear(); showGate('選手の登録が解除されています。コーチに確認してください。'); }
+      else if (JSON.stringify(m) !== JSON.stringify(session.member)) { session.member = m; save(); location.reload(); }
+    } catch (e) { /* 通信できないときは、前回の情報で画面だけ表示する */ }
+  })();
+  return { member: session ? session.member : {}, loggedIn: !!session, db: db, logout: logout };
+})();
+</script>
+
+<script>
+// ── 登録情報（ログインした本人のもの。コーチがSwimCoachで登録） ──
+try { localStorage.removeItem('swimcoach_menu_cfg'); } catch (e) {} // 旧版の接続設定を消す
 
 function loadCfg() {
-  try { return JSON.parse(localStorage.getItem(LS_KEY) || 'null'); } catch(e) { return null; }
-}
-function saveCfg(cfg) {
-  localStorage.setItem(LS_KEY, JSON.stringify(cfg));
+  const me = SC_AUTH.member;
+  return { playerId: me.id || '', group: me.groups || '', name: me.name || '' };
 }
 
 function openSettings() {
-  const cfg = loadCfg() || {};
-  document.getElementById('cfg-db-url').value    = cfg.dbUrl    || '';
-  document.getElementById('cfg-player-id').value = cfg.playerId || '';
-  document.getElementById('cfg-group').value     = cfg.group    || '';
-  document.getElementById('cfg-name').value      = cfg.name     || '';
-  document.getElementById('cfg-error').style.display = 'none';
+  const cfg = loadCfg();
+  document.getElementById('cfg-info').textContent = '名前：' + (cfg.name || '—') + '　グループ：' + (cfg.group || '—') + '。変更したいときはコーチに伝えてください。';
   document.getElementById('settings-modal').classList.add('open');
 }
 function closeSettings() {
   document.getElementById('settings-modal').classList.remove('open');
-}
-async function saveSettings() {
-  const dbUrl    = document.getElementById('cfg-db-url').value.trim().replace(/\/$/, '');
-  const playerId = document.getElementById('cfg-player-id').value.trim();
-  const group    = document.getElementById('cfg-group').value.trim();
-  const name     = document.getElementById('cfg-name').value.trim();
-  const errEl    = document.getElementById('cfg-error');
-  errEl.style.display = 'none';
-  if (!dbUrl) { errEl.textContent = 'Database URLを入力してください'; errEl.style.display = 'block'; return; }
-  saveCfg({ dbUrl, playerId, group, name });
-  historyData = null; // 設定変更時はキャッシュをクリア
-  closeSettings();
-  await init();
-}
-
-// ── URLパラメータから設定を取得 ──
-function applyUrlParams() {
-  const p = new URLSearchParams(location.search);
-  const cfg = loadCfg() || {};
-  let changed = false;
-  if (p.get('db'))    { cfg.dbUrl    = p.get('db');    changed = true; }
-  if (p.get('id'))    { cfg.playerId = p.get('id');    changed = true; }
-  if (p.get('group')) { cfg.group    = p.get('group'); changed = true; }
-  if (p.get('name'))  { cfg.name     = p.get('name');  changed = true; }
-  if (changed) saveCfg(cfg);
 }
 
 // ── Firebase からチームデータを取得 ──
 let teamData = null;
 
 async function fetchTeamData() {
-  const cfg = loadCfg();
-  if (!cfg || !cfg.dbUrl) return null;
   try {
-    const res = await fetch(cfg.dbUrl + '/teamData.json');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    return await res.json();
+    const parts = await Promise.all(['menus', 'weekPlan'].map(async function (k) {
+      const res = await SC_AUTH.db('teamData/' + k);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }));
+    return { menus: parts[0] || {}, weekPlan: parts[1] || {} };
   } catch(e) {
     console.warn('[menu] fetch error:', e);
     return null;
@@ -421,7 +490,7 @@ function getDayMenus(dk) {
 // ══ タブ1：今日 ══
 function renderToday() {
   const wrap = document.getElementById('main-wrap');
-  if (!teamData) { wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>右下の⚙️から設定してください。</div>'; return; }
+  if (!teamData) { wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>画面を開き直してください。</div>'; return; }
   const dk = todayKey();
   const items = getDayMenus(dk);
 
@@ -458,7 +527,7 @@ let selectedWeekDay = todayKey();
 
 function renderWeek() {
   const wrap = document.getElementById('main-wrap');
-  if (!teamData) { wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>右下の⚙️から設定してください。</div>'; return; }
+  if (!teamData) { wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>画面を開き直してください。</div>'; return; }
 
   // 今週の月曜を計算
   const base = new Date(TODAY);
@@ -529,7 +598,7 @@ let calSelectedDay = todayKey();
 
 function renderCal() {
   const wrap = document.getElementById('main-wrap');
-  if (!teamData) { wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>右下の⚙️から設定してください。</div>'; return; }
+  if (!teamData) { wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>画面を開き直してください。</div>'; return; }
 
   const monthLabel = `${calYear}年${calMonth+1}月`;
   let html = `<div class="cal-nav">
@@ -607,27 +676,13 @@ async function init() {
   updateHeader();
   document.getElementById('main-wrap').innerHTML = '<div class="loading"><i class="ti ti-loader-2"></i>データを読み込んでいます…</div>';
 
-  const cfg = loadCfg();
-  if (!cfg || !cfg.dbUrl) {
-    document.getElementById('main-wrap').innerHTML = `<div class="empty">
-      <div class="empty-icon">⚙️</div>
-      初回設定が必要です。<br><br>
-      右下の <b>⚙️ボタン</b> をタップして、<br>
-      コーチから教えてもらった<br>
-      <b>Database URL</b> を入力してください。
-    </div>`;
-    openSettings();
-    return;
-  }
-
   teamData = await fetchTeamData();
   if (!teamData) {
     document.getElementById('main-wrap').innerHTML = `<div class="empty">
       <div class="empty-icon">⚠️</div>
       データの取得に失敗しました。<br><br>
       ・インターネット接続を確認してください<br>
-      ・Database URLが正しいか確認してください<br><br>
-      右下の ⚙️ から再設定できます。
+      ・解決しない場合は、右下の ⚙️ から一度ログアウトし、<br>もう一度ログインしてください
     </div>`;
     return;
   }
@@ -645,9 +700,9 @@ let histOffset    = 0;    // 何週前か（0=今週）
 
 async function fetchMyHistory() {
   const cfg = loadCfg();
-  if (!cfg || !cfg.dbUrl || !cfg.playerId) return null;
+  if (!cfg.playerId) return null;
   try {
-    const res = await fetch(cfg.dbUrl + '/conditions/' + cfg.playerId + '.json');
+    const res = await SC_AUTH.db('conditions/' + cfg.playerId);
     if (!res.ok) return null;
     return await res.json();
   } catch(e) { return null; }
@@ -702,16 +757,14 @@ async function renderHistory() {
   const cfg  = loadCfg() || {};
 
   if (!teamData) {
-    wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>右下の⚙️から設定してください。</div>';
+    wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>画面を開き直してください。</div>';
     return;
   }
 
   if (!cfg.playerId) {
     wrap.innerHTML = `<div class="empty">
       <div class="empty-icon">🔑</div>
-      選手IDが設定されていません。<br><br>
-      右下の ⚙️ から<b>選手ID</b>を入力してください。<br>
-      <span style="font-size:11px;color:var(--sub)">(コーチから発行されたURLに含まれる <code>id=xxx</code> の値)</span>
+      ログインが必要です。<br>画面を開き直してください。
     </div>`;
     return;
   }
@@ -822,7 +875,7 @@ let printRangeTo    = todayKey();
 function renderPrint() {
   const wrap = document.getElementById('main-wrap');
   if (!teamData) {
-    wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>右下の⚙️から設定してください。</div>';
+    wrap.innerHTML = '<div class="empty"><div class="empty-icon">🔒</div>データが読み込まれていません。<br>画面を開き直してください。</div>';
     return;
   }
 
@@ -981,8 +1034,7 @@ function changeHistWeek(dir) {
 }
 
 // ── 起動 ──
-applyUrlParams();
-init();
+if (SC_AUTH.loggedIn) init();
 </script>
 </body>
 </html>

@@ -117,6 +117,7 @@
     <div>
       <div class="hdr-name" id="player-name">選手名を読込中…</div>
       <div class="hdr-date">試合タイムの推移とラップ分析</div>
+      <button type="button" onclick="SC_AUTH.logout()" style="margin-top:4px;padding:3px 10px;border:1px solid var(--sub);border-radius:20px;background:transparent;color:var(--sub);font-size:11px;cursor:pointer">ログアウト</button>
     </div>
   </div>
   <div class="lead">これまでの試合結果をグラフで振り返ったり、ラップタイムを確認したり、レースごとに振り返り・動画を記録できます。</div>
@@ -178,6 +179,114 @@
   </div>
 </div>
 
+<!-- ════ 選手ログイン（player.html / menu.html 共通） ════ -->
+<div id="sc-gate" style="display:none;position:fixed;inset:0;z-index:99999;background:#F0FAFB;overflow:auto;padding:24px;font-family:-apple-system,'Hiragino Sans','Yu Gothic',sans-serif">
+  <form id="sc-gate-form" style="max-width:360px;margin:12vh auto 0;background:#fff;border:1px solid #E2E8F0;border-radius:18px;padding:28px 24px;color:#1E293B">
+    <div style="font-size:19px;font-weight:800;margin-bottom:6px">🏊 選手ログイン</div>
+    <div style="font-size:12.5px;color:#64748B;line-height:1.7;margin-bottom:18px">コーチから受け取ったメールアドレスとパスワードを入力してください。次回からは自動でログインします。</div>
+    <label for="sc-email" style="font-size:12px;font-weight:600;color:#64748B">メールアドレス</label>
+    <input id="sc-email" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" style="width:100%;box-sizing:border-box;margin:6px 0 14px;padding:12px;border:1.5px solid #CBD5E1;border-radius:10px;font-size:16px;background:#fff;color:#1E293B">
+    <label for="sc-pass" style="font-size:12px;font-weight:600;color:#64748B">パスワード</label>
+    <input id="sc-pass" type="password" autocomplete="current-password" style="width:100%;box-sizing:border-box;margin:6px 0 14px;padding:12px;border:1.5px solid #CBD5E1;border-radius:10px;font-size:16px;background:#fff;color:#1E293B">
+    <div id="sc-err" role="alert" style="display:none;background:#FEE2E2;color:#991B1B;font-size:12.5px;line-height:1.6;border-radius:10px;padding:10px 12px;margin-bottom:12px"></div>
+    <button id="sc-btn" type="submit" style="width:100%;padding:14px;border:none;border-radius:12px;background:#0E7490;color:#fff;font-size:15px;font-weight:700;cursor:pointer">ログイン</button>
+  </form>
+</div>
+<script>
+// 選手ごとにログインし、自分の記録だけを読み書きするための共通処理
+const SC_AUTH = (function () {
+  const API_KEY = "AIzaSyCpZy9SpzQS3y6r2iZUVUttSAgslZ8R6JI";
+  const DB = "https://swimcondition-default-rtdb.asia-southeast1.firebasedatabase.app";
+  const KEY = 'swimcoach_player_session';
+  let session = null, idToken = null, idTokenUntil = 0, refreshing = null;
+  try { session = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) {}
+  if (!session || !session.refreshToken || !session.member || !session.member.id) session = null;
+
+  // 以前のURLに入っていた名前やIDを、アドレス欄から消す
+  if (location.search) { try { history.replaceState(null, '', location.pathname); } catch (e) {} }
+
+  function save() { localStorage.setItem(KEY, JSON.stringify(session)); }
+  function clear() { session = null; idToken = null; idTokenUntil = 0; localStorage.removeItem(KEY); }
+  function showGate(msg) {
+    document.getElementById('sc-gate').style.display = 'block';
+    const e = document.getElementById('sc-err');
+    e.style.display = msg ? 'block' : 'none';
+    e.textContent = msg || '';
+  }
+  async function readMember(uid, token) {
+    const r = await fetch(DB + '/members/' + encodeURIComponent(uid) + '.json?auth=' + encodeURIComponent(token));
+    if (!r.ok) throw new Error('登録情報を確認できませんでした (HTTP ' + r.status + ')');
+    return r.json();
+  }
+  async function token() {
+    if (!session) { showGate(); throw new Error('ログインが必要です'); }
+    if (idToken && Date.now() < idTokenUntil) return idToken;
+    if (!refreshing) refreshing = (async function () {
+      const r = await fetch('https://securetoken.googleapis.com/v1/token?key=' + API_KEY, {
+        method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(session.refreshToken)
+      });
+      const d = await r.json();
+      if (!r.ok || !d.id_token) {
+        if (r.status === 400 || r.status === 403) { clear(); showGate('もう一度ログインしてください。'); }
+        throw new Error('ログイン状態を確認できませんでした');
+      }
+      idToken = d.id_token;
+      idTokenUntil = Date.now() + (parseInt(d.expires_in || '3600', 10) - 300) * 1000;
+      session.refreshToken = d.refresh_token; save();
+      return idToken;
+    })().finally(function () { refreshing = null; });
+    return refreshing;
+  }
+  // 認証つきでデータベースに接続する（接続先はこのファイル内で固定）
+  async function db(path, options) {
+    const t = await token();
+    return fetch(DB + '/' + path + '.json?auth=' + encodeURIComponent(t), options);
+  }
+  async function login(email, password) {
+    const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=' + API_KEY, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: email, password: password, returnSecureToken: true })
+    });
+    const d = await r.json();
+    if (d.error) {
+      const m = String(d.error.message || '');
+      if (/INVALID|NOT_FOUND/.test(m)) throw new Error('メールアドレスまたはパスワードが正しくありません。');
+      if (/TOO_MANY/.test(m)) throw new Error('入力の失敗が続いたため、しばらく待ってからお試しください。');
+      if (/DISABLED/.test(m)) throw new Error('このアカウントは停止されています。コーチに確認してください。');
+      throw new Error('ログインできませんでした（' + m + '）');
+    }
+    const member = await readMember(d.localId, d.idToken);
+    if (!member || !member.id) throw new Error('選手の登録がまだ終わっていません。コーチに確認してください。');
+    session = { uid: d.localId, refreshToken: d.refreshToken, member: member };
+    save();
+  }
+  function logout() {
+    if (!confirm('ログアウトしますか？')) return;
+    clear(); location.reload();
+  }
+  document.getElementById('sc-gate-form').addEventListener('submit', async function (ev) {
+    ev.preventDefault();
+    const btn = document.getElementById('sc-btn');
+    const email = document.getElementById('sc-email').value.trim();
+    const pass = document.getElementById('sc-pass').value;
+    if (!email || !pass) { showGate('メールアドレスとパスワードを入力してください。'); return; }
+    btn.disabled = true; btn.textContent = 'ログイン中…';
+    try { await login(email, pass); location.reload(); }
+    catch (e) { showGate(e.message); btn.disabled = false; btn.textContent = 'ログイン'; }
+  });
+  if (!session) showGate();
+  else (async function () { // グループ変更や登録解除を反映する
+    try {
+      const m = await readMember(session.uid, await token());
+      if (!m || !m.id) { clear(); showGate('選手の登録が解除されています。コーチに確認してください。'); }
+      else if (JSON.stringify(m) !== JSON.stringify(session.member)) { session.member = m; save(); location.reload(); }
+    } catch (e) { /* 通信できないときは、前回の情報で画面だけ表示する */ }
+  })();
+  return { member: session ? session.member : {}, loggedIn: !!session, db: db, logout: logout };
+})();
+</script>
+
 <!-- ════════════════════════════════════════════════════
      Firebase SDK不要のREST API直叩き（player.htmlと同じ方式）
      ════════════════════════════════════════════════════ -->
@@ -199,25 +308,21 @@
 
   const DB_BASE = (firebaseConfig.databaseURL || '').replace(/\/$/, '');
 
+  // 通信はすべて選手ログイン（SC_AUTH）の認証つきで行う
   async function dbGet(path) {
-    const res = await fetch(DB_BASE + '/' + path + '.json');
+    const res = await SC_AUTH.db(path);
     if (!res.ok) throw new Error('取得エラー (HTTP ' + res.status + ')');
     return res.json();
   }
 
   async function dbPut(path, data) {
-    const res = await fetch(DB_BASE + '/' + path + '.json', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    });
+    const res = await SC_AUTH.db(path, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
     if (!res.ok) throw new Error('更新エラー (HTTP ' + res.status + ')');
     return res.json();
   }
 
-  // ── URLパラメータから選手固有ID（appLinkId）を取得。player.htmlと同じ ?id=... 形式 ──
-  const params = new URLSearchParams(window.location.search);
-  const playerId = params.get('id') || '';
+  // ── ログインした本人の選手ID（コーチがSwimCoachで登録したもの） ──
+  const playerId = SC_AUTH.member.id || '';
 
   function escapeHtml(s) {
     const d = document.createElement('div');
@@ -356,7 +461,7 @@
 
   // ── データ状態 ──
   let athleteName = '';
-  let races = [];       // teamData/athletes から取得した、コーチ側の試合結果（ラップ含む）
+  let races = [];       // races/{選手ID} から取得した、コーチ側の試合結果（ラップ含む）
   let raceNotes = {};   // raceNotes/{appLinkId} から取得した、選手自身の振り返りメモ・動画リンク（レースごと）
   let openRaceKeys = {}; // 一覧で開いている行の状態保持
 
@@ -671,22 +776,17 @@
     }).join('');
   }
 
-  // ── 初期化：teamData/athletes から appLinkId 一致の選手を探し、試合結果を読み込む ──
+  // ── 初期化：自分の試合結果と振り返りを読み込む ──
   async function init() {
     if (!playerId) {
-      document.getElementById('player-name').textContent = '選手IDが指定されていません';
+      document.getElementById('player-name').textContent = 'ログインが必要です';
       return;
     }
     try {
-      const allAthletes = await dbGet('teamData/athletes') || {};
-      const match = Object.values(allAthletes).find(a => a && a.appLinkId === playerId);
-      if (!match) {
-        document.getElementById('player-name').textContent = '選手データが見つかりません';
-        renderEventSelect(); renderRaceFilterSelect(); renderGraphYearSelect(); renderGraph(); renderRaceList();
-        return;
-      }
-      athleteName = match.name || '選手';
-      races = Array.isArray(match.races) ? match.races : [];
+      // 自分の試合結果だけを読み込む（ほかの選手の分は届かない）
+      const mine = await dbGet('races/' + encodeURIComponent(playerId));
+      athleteName = SC_AUTH.member.name || '選手';
+      races = Array.isArray(mine) ? mine : Object.values(mine || {});
       document.getElementById('player-name').textContent = athleteName + ' さん';
 
       const notes = await dbGet('raceNotes/' + encodeURIComponent(playerId)) || {};
